@@ -8,27 +8,38 @@
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48Y2lyY2xlIGN4PSI1MCIgY3k9IjUwIiByPSI1MCIgZmlsbD0iIzNiODJmNiIvPjx0ZXh0IHg9IjUwIiB5PSI3MiIgZm9udC1zaXplPSI2NSIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZmlsbD0id2hpdGUiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXdlaWdodD0iYm9sZCI+VTwvdGV4dD48L3N2Zz4=">
    
     <meta name="title" content="Uyo Logistics Intelligence | Command Center">
-    <meta name="description" content="An autonomous B2B Enterprise SaaS and Spatial Decision Support System (SDSS). Optimizing local delivery fleets and urban logistics in Akwa Ibom State.">
+    <meta name="description" content="A B2B logistics dashboard for delivery fleets in Uyo, Akwa Ibom State: route sequencing on a local road network, dispatch to drivers' phones and live fleet tracking.">
 
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://uyologistics.com/">
     <meta property="og:title" content="Uyo Logistics Intelligence | Command Center">
-    <meta property="og:description" content="An autonomous B2B Enterprise SaaS and Spatial Decision Support System (SDSS). Optimizing local delivery fleets and urban logistics in Akwa Ibom State.">
+    <meta property="og:description" content="A B2B logistics dashboard for delivery fleets in Uyo, Akwa Ibom State: route sequencing on a local road network, dispatch to drivers' phones and live fleet tracking.">
     <meta property="og:image" content="https://uyologistics.com/preview-image.jpg">
     <meta name="robots" content="noindex, nofollow">
 
     <meta property="twitter:card" content="summary_large_image">
     <meta property="twitter:url" content="https://uyologistics.com/">
     <meta property="twitter:title" content="Uyo Logistics Intelligence | Command Center">
-    <meta property="twitter:description" content="An autonomous B2B Enterprise SaaS and Spatial Decision Support System (SDSS). Optimizing local delivery fleets and urban logistics in Akwa Ibom State.">
+    <meta property="twitter:description" content="A B2B logistics dashboard for delivery fleets in Uyo, Akwa Ibom State: route sequencing on a local road network, dispatch to drivers' phones and live fleet tracking.">
     <meta property="twitter:image" content="https://uyologistics.com/preview-image.jpg">
     
+    <script>
+        // Convenience redirect only: the API checks the licence on every request, so this is not a security control.
+        if (!localStorage.getItem('uyo_license_key')) { window.location.replace("login.html"); }
+    </script>
+
     <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <!-- Leaflet 1.9.4 with its published integrity hashes; the arrow plugin is pinned to 1.6.0 (it was unversioned, so
+         any new release would have changed the code running in your customers' browsers). -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" />
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
     
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script src="https://unpkg.com/leaflet-polylinedecorator/dist/leaflet.polylineDecorator.js"></script>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+    <script src="https://unpkg.com/leaflet-polylinedecorator@1.6.0/dist/leaflet.polylineDecorator.js" integrity="sha384-FhPn/2P/fJGhQLeNWDn9B/2Gml2bPOrKJwFqJXgR3xOPYxWg5mYQ5XZdhUSugZT0" crossorigin="anonymous"></script>
+
+    <!-- Paystack checkout: app.js opens it for in-dashboard renewals (PaystackPop.setup). Without this tag PaystackPop
+         is undefined and renewing from the dashboard fails. It cannot carry an integrity hash (Paystack serves it). -->
+    <script src="https://js.paystack.co/v1/inline.js"></script>
     
     <style>
         .seq-marker { display: flex; align-items: center; justify-content: center; transition: transform 0.2s ease; }
@@ -38,7 +49,7 @@
         ::-webkit-scrollbar-track { background: #1f2937; }
         ::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 10px; }
 
-        /* --- Pulse Animation for Live Traffic Indicator --- */
+        /* --- Pulse Animation for the Traffic Factor Indicator --- */
         .pulse-dot {
             height: 10px;
             width: 10px;
@@ -63,11 +74,11 @@
     <header class="p-4 md:p-6 bg-gray-800 border-b border-gray-700 flex flex-col lg:flex-row justify-between items-center gap-4 sticky top-0 z-[1000]">
         <div class="text-center lg:text-left w-full lg:w-auto">
             <h1 class="text-xl md:text-2xl font-bold text-blue-400 uppercase tracking-tighter">UYO LOGISTICS INTELLIGENCE</h1>
-            <p class="text-xs md:text-sm text-gray-400 uppercase tracking-widest">Autonomous Route Optimization Engine</p>
+            <p class="text-xs md:text-sm text-gray-400 uppercase tracking-widest">Route Optimization &amp; Dispatch</p>
         </div>
         <div class="flex flex-wrap justify-center lg:justify-end gap-2 w-full lg:w-auto">
             <button onclick="logout()" class="text-xs text-gray-400 hover:text-white mr-4 transition-colors uppercase font-bold tracking-widest">Logout</button>
-            <select id="vehicle-select" class="flex-grow md:flex-none text-sm bg-gray-700 text-white px-3 py-2 rounded-lg border border-gray-600 outline-none focus:border-blue-500 transition cursor-pointer">
+            <select id="vehicle-select" aria-label="Vehicle type" class="flex-grow md:flex-none text-sm bg-gray-700 text-white px-3 py-2 rounded-lg border border-gray-600 outline-none focus:border-blue-500 transition cursor-pointer">
                 <option value="all">Mixed Fleet (Auto)</option>
                 <option value="bike">Bikes Only</option>
                 <option value="van">Vans Only</option>
@@ -88,33 +99,33 @@
                 
                 <div class="grid grid-cols-3 gap-1.5">
                     <div class="bg-gray-900 p-2 rounded-lg border border-gray-700 text-center">
-                        <p class="text-gray-500 text-[7px] font-bold uppercase">Fuel Saved</p>
+                        <p class="text-gray-500 text-[7px] font-bold uppercase">Session Fuel Saved (est.)</p>
                         <p id="stat-fuel" class="text-green-400 text-[11px] font-mono font-black">₦0</p>
                     </div>
                     <div class="bg-gray-900 p-2 rounded-lg border border-gray-700 text-center">
-                        <p class="text-gray-500 text-[7px] font-bold uppercase">Efficiency</p>
+                        <p class="text-gray-500 text-[7px] font-bold uppercase">Session Distance Saved</p>
                         <p id="stat-efficiency" class="text-blue-400 text-[11px] font-mono font-black">0%</p>
                     </div>
                     <div class="bg-gray-900 p-2 rounded-lg border border-gray-700 text-center">
-                        <p class="text-gray-500 text-[7px] font-bold uppercase">CO2 Saved</p>
+                        <p class="text-gray-500 text-[7px] font-bold uppercase">Session CO2 Saved (est.)</p>
                         <p id="stat-co2" class="text-red-400 text-[11px] font-mono font-black">0 kg</p>
                     </div>
                 </div>
 
                 <div class="bg-gray-900 p-3 rounded-lg border border-gray-700">
                     <div class="flex items-center justify-between mb-2">
-                        <span class="text-[9px] font-bold text-gray-500 uppercase">Live Traffic</span>
+                        <span class="text-[9px] font-bold text-gray-500 uppercase">Traffic Factor</span>
                         <div id="traffic-indicator" class="pulse-dot bg-green"></div>
                     </div>
-                    <p id="traffic-text" class="text-xs font-bold text-gray-200 mb-3">Optimal Flow</p>
+                    <p id="traffic-text" class="text-xs font-bold text-gray-200 mb-3">Awaiting optimization</p>
                     
                     <div class="flex justify-between border-t border-gray-700 pt-2">
                         <div class="flex flex-col">
-                            <span class="text-[8px] text-gray-500 uppercase tracking-wider">Time Saved</span>
+                            <span class="text-[8px] text-gray-500 uppercase tracking-wider">Time Saved (est.)</span>
                             <span id="time-saved-val" class="text-xs font-black text-white">0.0 mins</span>
                         </div>
                         <div class="flex flex-col text-right">
-                            <span class="text-[8px] text-gray-500 uppercase tracking-wider">CO2 Prevented</span>
+                            <span class="text-[8px] text-gray-500 uppercase tracking-wider">CO2 Saved (est.)</span>
                             <span id="co2-saved-val" class="text-xs font-black text-green-400">0.00 kg</span>
                         </div>
                     </div>
@@ -126,7 +137,7 @@
                     <h3 class="text-sm font-bold text-white uppercase tracking-wider">Optimization Complete</h3>
                     <span class="text-green-400 text-xs font-black"><i class="fa-solid fa-check-circle"></i></span>
                 </div>
-                <p class="text-xs text-gray-400 mb-3">Survey-grade route manifest generated.</p>
+                <p class="text-xs text-gray-400 mb-3">Route manifest ready.</p>
                 <button id="download-report-btn" class="w-full py-2.5 bg-green-600 hover:bg-green-500 text-white text-xs font-bold rounded shadow transition-colors flex items-center justify-center gap-2">
                     <i class="fa-solid fa-file-csv"></i> Download CSV
                 </button>
@@ -151,8 +162,8 @@
         <div class="lg:col-span-9 relative rounded-xl border border-gray-700 overflow-hidden shadow-2xl h-[70vh]">
             
             <div class="absolute top-4 left-1/2 transform -translate-x-1/2 z-[2000] w-[90%] md:w-96 bg-gray-800 rounded-lg shadow-2xl border border-gray-600 flex overflow-hidden">
-                <input type="text" id="custom-search" class="w-full bg-transparent text-white px-3 md:px-5 py-2 md:py-3 outline-none text-xs md:text-sm placeholder-gray-400" placeholder="Search Uyo (e.g. Oron Road)...">
-                <button onclick="executeSearch()" class="bg-blue-600 px-4 md:px-6 text-white hover:bg-blue-500 transition flex items-center justify-center">
+                <input type="text" id="custom-search" aria-label="Search for a place in Uyo" class="w-full bg-transparent text-white px-3 md:px-5 py-2 md:py-3 outline-none text-xs md:text-sm placeholder-gray-400" placeholder="Search Uyo (e.g. Oron Road)...">
+                <button onclick="executeSearch()" aria-label="Search" class="bg-blue-600 px-4 md:px-6 text-white hover:bg-blue-500 transition flex items-center justify-center">
                     <i class="fa-solid fa-magnifying-glass"></i>
                 </button>
             </div>
@@ -162,21 +173,16 @@
     </main>
 
     <script>
-        // Ensure the user cannot bypass the login screen
-        if (!localStorage.getItem('uyo_license_key')) {
-            window.location.href = "login.html";
-        }
-
         function logout() {
             localStorage.removeItem('uyo_license_key');
-            window.location.href = "login.html";
+            window.location.replace("login.html");
         }
     </script>
     
     <!-- Fix: Inject Google Places API Key environment variable to prevent search skipping -->
     <script>
-        window.ENV_GOOGLE_API_KEY = "AIzaSyCJu7GyqWpLzM1w4wiUDKH3z2-vQHqWymM"; // Insert your restricted Google Places API key here if needed
+        window.ENV_GOOGLE_API_KEY = "AIzaSyCJu7GyqWpLzM1w4wiUDKH3z2-vQHqWymM"; // Public by design: keep it restricted in Google Cloud to https://uyologistics.com/* and the Places API only
     </script>
-    <script src="app.js?v=10"></script> 
+    <script src="app.js?v=12"></script> 
 </body>
 </html>

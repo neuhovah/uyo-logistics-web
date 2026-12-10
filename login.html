@@ -6,19 +6,19 @@
     <title>Secure Access | Uyo Logistics Intelligence</title>
 
     <meta name="title" content="Uyo Logistics Intelligence | Command Center">
-    <meta name="description" content="An autonomous B2B Enterprise SaaS and Spatial Decision Support System (SDSS). Optimizing local delivery fleets and urban logistics in Akwa Ibom State.">
+    <meta name="description" content="A B2B logistics dashboard for delivery fleets in Uyo, Akwa Ibom State: route sequencing on a local road network, dispatch to drivers' phones and live fleet tracking.">
 
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://uyologistics.com/">
     <meta property="og:title" content="Uyo Logistics Intelligence | Command Center">
-    <meta property="og:description" content="An autonomous B2B Enterprise SaaS and Spatial Decision Support System (SDSS). Optimizing local delivery fleets and urban logistics in Akwa Ibom State.">
+    <meta property="og:description" content="A B2B logistics dashboard for delivery fleets in Uyo, Akwa Ibom State: route sequencing on a local road network, dispatch to drivers' phones and live fleet tracking.">
     <meta property="og:image" content="https://uyologistics.com/preview-image.jpg">
     <meta name="robots" content="noindex, nofollow">
 
     <meta property="twitter:card" content="summary_large_image">
     <meta property="twitter:url" content="https://uyologistics.com/">
     <meta property="twitter:title" content="Uyo Logistics Intelligence | Command Center">
-    <meta property="twitter:description" content="An autonomous B2B Enterprise SaaS and Spatial Decision Support System (SDSS). Optimizing local delivery fleets and urban logistics in Akwa Ibom State.">
+    <meta property="twitter:description" content="A B2B logistics dashboard for delivery fleets in Uyo, Akwa Ibom State: route sequencing on a local road network, dispatch to drivers' phones and live fleet tracking.">
     <meta property="twitter:image" content="https://uyologistics.com/preview-image.jpg">
 
     <script src="https://cdn.tailwindcss.com"></script>
@@ -36,19 +36,19 @@
 
         <div class="space-y-4">
             <div class="relative">
-                <label class="block text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-2">
+                <label for="license-key" class="block text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-2">
                     <i class="fa-solid fa-key text-blue-400 mr-1"></i> Corporate License Key
                 </label>
                 <div class="relative">
-                    <input type="password" id="license-key" class="w-full bg-gray-900 text-white px-4 py-3 rounded-lg border border-gray-600 outline-none focus:border-blue-500 transition placeholder-gray-600 tracking-widest text-center font-mono" placeholder="XXXX-XXXX-XXXX">
-                    <button type="button" onclick="toggleView()" class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-blue-400 transition outline-none">
+                    <input type="password" id="license-key" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" class="w-full bg-gray-900 text-white px-4 py-3 rounded-lg border border-gray-600 outline-none focus:border-blue-500 transition placeholder-gray-600 tracking-widest text-center font-mono" placeholder="UYO-XXXXXXXX">
+                    <button type="button" id="toggle-btn" aria-label="Show or hide the license key" class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-blue-400 transition outline-none">
                         <i id="toggle-icon" class="fa-solid fa-eye"></i>
                     </button>
                 </div>
                 <p class="text-[9px] text-gray-500 text-center mt-2">Verify your key using the eye icon before initializing.</p>
             </div>
 
-            <div id="error-message" class="text-red-400 text-xs font-bold text-center hidden bg-red-900/30 p-2 rounded border border-red-800"></div>
+            <div id="error-message" role="alert" class="text-red-400 text-xs font-bold text-center hidden bg-red-900/30 p-2 rounded border border-red-800"></div>
 
             <div class="pt-2">
                 <button id="login-btn" class="w-full py-3 bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold rounded-lg shadow-lg transition-all flex justify-center items-center gap-2">
@@ -59,22 +59,43 @@
 
         <div class="mt-6 text-center border-t border-gray-700 pt-5">
             <p class="text-gray-400 text-[10px] mb-2 tracking-wide uppercase">Don't have a Corporate License?</p>
-            <button onclick="requestTrial()" type="button" class="text-blue-400 hover:text-blue-300 font-bold text-xs uppercase tracking-wider transition-colors outline-none flex items-center justify-center gap-1 mx-auto">
-                <i class="fa-solid fa-unlock-keyhole"></i> Request 24-Hour Trial Key
+            <button id="trial-btn" type="button" class="text-blue-400 hover:text-blue-300 font-bold text-xs uppercase tracking-wider transition-colors outline-none flex items-center justify-center gap-1 mx-auto">
+                <i class="fa-solid fa-unlock-keyhole"></i> Request Trial Key
             </button>
         </div>
     </div>
 
     <script>
         const API_BASE_URL = "https://api.uyologistics.com";
+        const PAYSTACK_PUBLIC_KEY = "pk_live_e0c2402108448771f33bbe09670508ede2ad6a92";   // public key: safe in the browser
         const errorDiv = document.getElementById('error-message');
         const loginBtn = document.getElementById('login-btn');
         const keyInput = document.getElementById('license-key');
+        const LOGIN_LABEL = `Initialize Dashboard <i class="fa-solid fa-arrow-right"></i>`;
+        const TRIAL_SENT_LABEL = "Check your email to proceed";
+
+        // Same rule as the API (routes/customers.py), so a typo is caught here instead of on the server.
+        const EMAIL_PATTERN = /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/;
+
+        // These prices MUST match PAYSTACK_PLANS on the API and the plan prompt in app.js. The API decides what a
+        // payment buys from the amount actually paid; a payment that matches none of these is rejected.
+        const PLANS = [
+            { id: "1", name: "Daily Pass",      stops: 150,  naira: 3000,  kobo: 300000 },    // 1 day
+            { id: "2", name: "Weekly Business", stops: 1000, naira: 12000, kobo: 1200000 },   // 7 days
+            { id: "3", name: "Monthly Pro",     stops: 5000, naira: 40000, kobo: 4000000 }    // 30 days
+        ];
+
+        // FastAPI sends `detail` as text for our own errors and as a list of objects for validation errors.
+        function detailText(detail, fallback) {
+            if (typeof detail === "string" && detail) return detail;
+            if (Array.isArray(detail) && detail.length && detail[0] && typeof detail[0].msg === "string") return detail[0].msg;
+            return fallback;
+        }
 
         // --- REACTIVE UI OBSERVER ---
         keyInput.addEventListener('input', () => {
-            if (loginBtn.innerText === "Check your email to proceed" || loginBtn.disabled || document.getElementById('renew-plan')) {
-                loginBtn.innerHTML = `Initialize Dashboard <i class="fa-solid fa-arrow-right"></i>`;
+            if (loginBtn.textContent.trim() === TRIAL_SENT_LABEL || loginBtn.disabled || document.getElementById('renew-plan')) {
+                loginBtn.innerHTML = LOGIN_LABEL;
                 loginBtn.disabled = false;
                 loginBtn.style.backgroundColor = "";
                 errorDiv.classList.add('hidden');
@@ -92,56 +113,90 @@
             }
         }
 
+        // Text only: nothing the server (or the user) sends is ever interpreted as HTML.
         function showError(message) {
-            errorDiv.innerHTML = message;
+            errorDiv.textContent = message;
             errorDiv.className = "text-red-400 text-xs font-bold text-center bg-red-900/30 p-2 rounded border border-red-800 mt-3";
             errorDiv.classList.remove('hidden');
-            
-            loginBtn.innerHTML = `Initialize Dashboard <i class="fa-solid fa-arrow-right"></i>`;
+            loginBtn.innerHTML = LOGIN_LABEL;
             loginBtn.disabled = false;
         }
 
-        // --- 🚨 CRITICAL ENGINE: IN-DOM PAYSTACK RENEWAL ---
+        // Unguessable payment reference (it was UYO- plus a Math.random() number). The API accepts [A-Za-z0-9_.=-].
+        function newReference() {
+            const bytes = new Uint8Array(8);
+            crypto.getRandomValues(bytes);
+            return "UYO-" + Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+        }
+
+        // --- IN-DOM RENEWAL: shown when the API says the licence has expired ---
+        function showRenewal(expiredKey) {
+            const box = document.createElement('div');
+            box.className = "text-left mt-2";
+
+            const title = document.createElement('p');
+            title.className = "text-white font-bold text-[11px] mb-2 uppercase border-b border-red-800 pb-1";
+            const warn = document.createElement('i');
+            warn.className = "fa-solid fa-triangle-exclamation text-red-400";
+            title.append(warn, " License Expired. Renew Below:");
+
+            const note = document.createElement('p');
+            note.className = "text-gray-400 text-[10px] mb-2";
+            note.textContent = "Each delivery in an optimization uses one stop. Stops left on an expired plan are not carried over; renew before a plan ends and the unused ones are kept.";
+
+            const select = document.createElement('select');
+            select.id = "renew-plan";
+            select.className = "w-full text-xs bg-gray-900 text-white p-2 rounded mb-2 border border-red-800 outline-none focus:border-red-500";
+            PLANS.forEach(plan => {
+                const opt = document.createElement('option');
+                opt.value = plan.id;
+                opt.textContent = `${plan.name} (${plan.stops.toLocaleString("en-US")} Stops) - ₦${plan.naira.toLocaleString("en-US")}`;
+                select.appendChild(opt);
+            });
+
+            const email = document.createElement('input');
+            email.type = "email";
+            email.id = "renew-email";
+            email.placeholder = "Enter Business Email";
+            email.className = "w-full text-xs bg-gray-900 text-white p-2 rounded mb-3 border border-red-800 outline-none focus:border-red-500";
+
+            const pay = document.createElement('button');
+            pay.type = "button";
+            pay.className = "w-full bg-green-600 hover:bg-green-500 text-white text-xs font-bold py-3 rounded shadow transition-all flex justify-center items-center gap-2";
+            const card = document.createElement('i');
+            card.className = "fa-solid fa-credit-card";
+            pay.append(card, " Pay & Reactivate");
+            pay.addEventListener('click', () => processRenewal(expiredKey));   // the key is passed as a value, never built into HTML
+
+            box.append(title, note, select, email, pay);
+            errorDiv.textContent = "";
+            errorDiv.appendChild(box);
+            errorDiv.className = "bg-gray-800 p-3 rounded border border-red-800 mt-4 shadow-inner";
+            errorDiv.classList.remove('hidden');
+            loginBtn.innerHTML = LOGIN_LABEL;
+            loginBtn.disabled = false;
+        }
+
+        // --- PAYSTACK RENEWAL ---
         window.processRenewal = function(expiredKey) {
-            const planChoice = document.getElementById('renew-plan').value;
+            const plan = PLANS.find(p => p.id === document.getElementById('renew-plan').value);
             const userEmail = document.getElementById('renew-email').value.trim();
-            
-            if (!userEmail) { alert("⚠️ Please enter a business email for the receipt."); return; }
 
-            let amountKobo, daysToAdd, stopLimit;
-            if (planChoice === "1") { amountKobo = 100000; daysToAdd = 1; stopLimit = 20; }
-            else if (planChoice === "2") { amountKobo = 1200000; daysToAdd = 14; stopLimit = 200; }
-            else if (planChoice === "3") { amountKobo = 3500000; daysToAdd = 30; stopLimit = 600; }
+            if (!plan) return;
+            if (!EMAIL_PATTERN.test(userEmail)) { alert("⚠️ Please enter a valid business email for the receipt."); return; }
+            if (typeof PaystackPop === "undefined") { alert("⚠️ The payment window could not load. Check your connection and try again."); return; }
 
+            const reference = newReference();
             const handler = PaystackPop.setup({
-                key: 'pk_live_e0c2402108448771f33bbe09670508ede2ad6a92',
+                key: PAYSTACK_PUBLIC_KEY,
                 email: userEmail,
-                amount: amountKobo,
+                amount: plan.kobo,
                 currency: "NGN",
-                ref: 'UYO-' + Math.floor((Math.random() * 1000000000) + 1),
+                ref: reference,
+                // The licence key travels with the payment so the signed Paystack webhook can apply it even if this tab closes.
+                metadata: { license_key: expiredKey },
                 callback: function(response) {
-                    fetch(`${API_BASE_URL}/api/vrp/activate-license`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ 
-                            reference: response.reference, 
-                            license_key: expiredKey,
-                            days_to_add: daysToAdd,
-                            stop_limit: stopLimit
-                        })
-                    })
-                    .then(res => {
-                        if (res.ok) {
-                            alert(`✅ Plan Activated! Access extended by ${daysToAdd} day(s) with a ${stopLimit}-stop limit.`);
-                            localStorage.setItem('uyo_license_key', expiredKey);
-                            window.location.replace("dashboard.html"); 
-                        } else {
-                            alert("⚠️ Payment confirmed but license activation failed. Please contact support.");
-                        }
-                    })
-                    .catch(err => {
-                        alert("⚠️ Network error during activation verification.");
-                    });
+                    activateLicense((response && response.reference) || reference, expiredKey);
                 },
                 onClose: function() {
                     alert("Transaction cancelled. Optimization remains locked.");
@@ -149,6 +204,30 @@
             });
             handler.openIframe();
         };
+
+        // Only the reference and key are sent. The API verifies the payment with Paystack and decides the plan itself;
+        // the old page also sent days_to_add and stop_limit, which the API ignores.
+        function activateLicense(reference, key) {
+            fetch(`${API_BASE_URL}/api/vrp/activate-license`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ reference: reference, license_key: key })
+            })
+            .then(async res => {
+                const body = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    const days = Number.isFinite(body.days_added) ? body.days_added : null;
+                    alert(days ? `✅ Plan Activated! Access extended by ${days} day(s).` : "✅ Plan Activated!");
+                    localStorage.setItem('uyo_license_key', key);
+                    window.location.replace("dashboard.html");
+                } else {
+                    alert(`⚠️ Payment received, but activation did not complete: ${detailText(body.detail, res.statusText || "unknown error")}\n\nKeep this payment reference and contact support: ${reference}`);
+                }
+            })
+            .catch(() => {
+                alert(`⚠️ Network error during activation. Keep this payment reference and contact support: ${reference}`);
+            });
+        }
 
         async function handleLogin() {
             const key = keyInput.value.trim();
@@ -169,53 +248,35 @@
                     window.location.replace("dashboard.html");
                 } else {
                     const errorData = await response.json().catch(() => ({}));
-                    
-                    if (response.status === 402 || (errorData.detail && errorData.detail.toLowerCase().includes('expired'))) {
-                        
-                        loginBtn.innerHTML = `Initialize Dashboard <i class="fa-solid fa-arrow-right"></i>`;
-                        loginBtn.disabled = false;
-                        
-                        errorDiv.innerHTML = `
-                            <div class="text-left mt-2">
-                                <p class="text-white font-bold text-[11px] mb-2 uppercase border-b border-red-800 pb-1">
-                                    <i class="fa-solid fa-triangle-exclamation text-red-400"></i> License Expired. Renew Below:
-                                </p>
-                                <select id="renew-plan" class="w-full text-xs bg-gray-900 text-white p-2 rounded mb-2 border border-red-800 outline-none focus:border-red-500">
-                                    <option value="1">Daily Pass (20 Stops) - ₦1,000</option>
-                                    <option value="2">Bi-Weekly Pro (200 Stops) - ₦12,000</option>
-                                    <option value="3">Monthly Enterprise (600 Stops) - ₦35,000</option>
-                                </select>
-                                <input type="email" id="renew-email" placeholder="Enter Business Email" class="w-full text-xs bg-gray-900 text-white p-2 rounded mb-3 border border-red-800 outline-none focus:border-red-500">
-                                <button onclick="processRenewal('${key}')" class="w-full bg-green-600 hover:bg-green-500 text-white text-xs font-bold py-3 rounded shadow transition-all flex justify-center items-center gap-2">
-                                    <i class="fa-solid fa-credit-card"></i> Pay & Reactivate
-                                </button>
-                            </div>
-                        `;
-                        errorDiv.className = "bg-gray-800 p-3 rounded border border-red-800 mt-4 shadow-inner";
-                        errorDiv.classList.remove('hidden');
+                    const detail = typeof errorData.detail === "string" ? errorData.detail : "";
 
+                    if (response.status === 402 || /expired/i.test(detail)) {
+                        showRenewal(key);
+                    } else if (response.status === 429) {
+                        showError(detailText(errorData.detail, "Too many attempts. Please wait a few minutes and try again."));
                     } else {
-                        throw new Error(errorData.detail || "Access Denied");
+                        showError(detailText(errorData.detail, "Access Denied"));
                     }
                 }
             } catch (err) {
-                let displayMsg = err.message;
+                let displayMsg = (err && err.message) || "";
                 if (displayMsg.includes("listener indicated")) displayMsg = "Network disruption. Please try again.";
+                else displayMsg = "Could not reach the server. Check your connection and try again.";
                 showError(displayMsg);
             }
         }
 
         async function requestTrial() {
-            const userEmail = prompt("Enter your business email to receive your 24-Hour Trial Key:");
+            const userEmail = prompt("Enter your business email to receive your 3-Day Free Trial Key:");
             if (!userEmail) return;
 
-            const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-            if (!emailPattern.test(userEmail.trim())) {
+            const email = userEmail.trim();
+            if (!EMAIL_PATTERN.test(email)) {
                 alert("⚠️ Please enter a valid email address.");
                 return; 
             }
 
-            const originalBtnText = loginBtn.innerHTML;
+            const originalBtnHtml = loginBtn.innerHTML;
             loginBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Dispatching...`;
             loginBtn.disabled = true;
 
@@ -223,32 +284,38 @@
                 const response = await fetch(`${API_BASE_URL}/api/customers/generate-trial`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ email: userEmail.trim() })
+                    body: JSON.stringify({ email: email })
                 });
 
                 const data = await response.json().catch(() => ({}));
 
                 if (response.ok) {
-                    alert(`📩 KEY DISPATCHED!\n\nPlease check your inbox for ${userEmail}.`);
-                    loginBtn.innerText = "Check your email to proceed";
+                    // The API says how long the trial lasts (TRIAL_DAYS), so this text cannot drift from the real setting.
+                    const days = Number.isFinite(data.trial_days) && data.trial_days > 0 ? data.trial_days : 3;
+                    const stops = Number.isFinite(data.stop_limit) && data.stop_limit > 0 ? data.stop_limit : 75;
+                    const validity = days === 1 ? "24 hours" : `${days} days`;
+                    alert(`📩 KEY DISPATCHED!\n\nPlease check the inbox (and spam folder) of ${email}. The key is valid for ${validity} and includes up to ${stops} delivery stops.`);
+                    loginBtn.textContent = TRIAL_SENT_LABEL;
                     loginBtn.disabled = true; 
                     loginBtn.style.backgroundColor = "#1e293b"; 
                 } else {
-                    // This explicitly extracts the exact database or environment trace we configured in FastAPI
-                    alert(`⚠️ Action Denied: ${data.detail || data.message || "Unknown server error"}`);
-                    loginBtn.innerHTML = originalBtnText;
+                    // The API now returns short, safe messages (and a reference id for server faults).
+                    alert(`⚠️ ${detailText(data.detail || data.message, "The request could not be completed. Please try again.")}`);
+                    loginBtn.innerHTML = originalBtnHtml;
                     loginBtn.disabled = false;
                 }
             } catch (error) {
                 console.error("Trial Error:", error);
-                alert(`⚠️ Network Error: ${error.message || "Failed to reach the server."}`);
-                loginBtn.innerHTML = originalBtnText;
+                alert("⚠️ Network error: could not reach the server. Please try again.");
+                loginBtn.innerHTML = originalBtnHtml;
                 loginBtn.disabled = false;
             }
         }
 
+        document.getElementById('toggle-btn').addEventListener('click', toggleView);
+        document.getElementById('trial-btn').addEventListener('click', requestTrial);
         loginBtn.addEventListener('click', handleLogin);
-        keyInput.addEventListener('keypress', (e) => { if (e.key === 'Enter') handleLogin(); });
+        keyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleLogin(); });
     </script>
 </body>
 </html>

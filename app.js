@@ -713,7 +713,9 @@ window.triggerTrafficRecalculate = async function(vehicleId) {
             body: JSON.stringify({ 
                 depot: window.depotLocation, 
                 deliveries: remainingDeliveries, 
-                fleet: [{ id: vehicleId, type: "van", capacity: 50, speed_factor: 1.0, fixed_cost: 0, cost_per_km: 50 }] 
+                // Same van figures as the API default (routes/vrp.py): 1,000 kg, not 50 (that was a stop count).
+                // This code is switched off (window.FEATURES.reroute = false); it assumes a van for any vehicle id.
+                fleet: [{ id: vehicleId, type: "van", capacity: 1000, speed_factor: 1.0, fixed_cost: 10000, cost_per_km: 5 }] 
             }) 
         });
 
@@ -765,10 +767,25 @@ window.csvCell = function(value) {
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
+// Figures for the report come from THIS run (data.physics_engine, stored by the solve), never from the sidebar tiles:
+// those show lifetime totals (from /api/vrp/history) or session totals, and reading them put a lifetime
+// N523,002 next to "0% distance saved" in a client report.
+window.runIntelForReport = function(data) {
+    const pe = window.currentPhysicsEngine || {};
+    const routes = (data && (data.routes || data.optimized_routes)) || [];
+    return {
+        fuel_saved: `₦${(Number(pe.fuel_saved) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+        efficiency: `${(Number(pe.efficiency) || 0).toFixed(1)}%`,
+        co2_saved: `${(Number(pe.co2_saved) || 0).toFixed(2)} kg`,
+        drops: routes.reduce((acc, r) => acc + (r.route ? Math.max(0, r.route.length - 2) : 0), 0),
+        total_mins: window.currentMissionMins ? window.currentMissionMins.toFixed(2) : 0
+    };
+};
+
 window.downloadSurveyManifest = function(routeData, opIntelData) {
     opIntelData = opIntelData || {};
     // "Cumulative Time" is the running clock from shift start (it was mislabelled "Travel Leg").
-    let csvContent = "\uFEFFVehicle ID,Vehicle Type,Stop Sequence,Estimated Arrival (ETA),Internal Node ID,Load After Stop,Cumulative Time (Mins),Status\n";
+    let csvContent = "\uFEFFVehicle ID,Vehicle Type,Stop Sequence,Estimated Arrival (ETA),Location Index (0 = Depot),Load After Stop (kg),Cumulative Time (Mins),Status\n";
 
     const routesArray = routeData.routes || routeData.optimized_routes || [];
     
@@ -804,7 +821,7 @@ window.downloadSurveyManifest = function(routeData, opIntelData) {
                 stop.arrival_time || "00:00 AM",
                 stop.node_id,
                 stop.demand || stop.weight_load_after_stop || stop.inventory_load || 0,
-                Number(stop.cumulative_mins || 0).toFixed(2),
+                Number(stop.cumulative_mins != null ? stop.cumulative_mins : (stop.stop_sequence === maxSeq ? (route.total_time_mins || 0) : 0)).toFixed(2),
                 status
             ].map(window.csvCell).join(",") + "\n";
         });
@@ -827,9 +844,9 @@ window.downloadSurveyManifest = function(routeData, opIntelData) {
         summary("Distance Saved vs Nearest Neighbour (%)", m.reduction_vs_nearest_neighbour_pct);
     }
 
-    summary("Estimated Fuel Savings (est.)", opIntelData.fuel_saved || '₦0');
-    summary("Fleet Distance-Saved Score", opIntelData.efficiency || '0%');
-    summary("CO2 Emission Offset (est.)", opIntelData.co2_saved || '0 kg');
+    summary("Estimated Fuel Saved This Run (est.)", opIntelData.fuel_saved || '₦0');
+    summary("Distance Saved This Run (%)", opIntelData.efficiency || '0%');
+    summary("Estimated CO2 Avoided This Run (est.)", opIntelData.co2_saved || '0 kg');
 
     const a = window.currentAssumptions;
     if (a) {
@@ -838,7 +855,7 @@ window.downloadSurveyManifest = function(routeData, opIntelData) {
     
     const now = new Date();
     const timestamp = now.toISOString().replace('T', ' ').substring(0, 19);
-    summary("Optimization Timestamp", timestamp);
+    summary("Optimization Timestamp (UTC)", timestamp);
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement("a");
@@ -1501,16 +1518,19 @@ function bootCommandCenter() {
         const vehicleChoice = document.getElementById('vehicle-select').value;
         const btn = document.getElementById('optimize-btn');
         
+        // Per-vehicle figures equal the API's default fleet (routes/vrp.py _default_fleet): a bike carries 50 kg, a van
+        // 1,000 kg (the old values, 10 and 50, were stop counts typed into the kilogram field). The solver also caps
+        // stops per vehicle (DEFAULT_MAX_STOPS in services/vrp_solver.py: 10 per bike, 50 per van); that cap is
+        // enforced on the server and is not sent from here. "Mixed Fleet (Auto)" sends no fleet, so the API uses its
+        // own default of 10 bikes + 5 vans; the two vehicle-only choices send 5 bikes or 3 vans.
+        const fleetOf = (prefix, count, spec) => Array.from({ length: count }, (_, i) => ({
+            id: `${prefix}-${String(i + 1).padStart(2, "0")}`,
+            type: spec.type, capacity: spec.capacity, speed_factor: spec.speed_factor,
+            fixed_cost: spec.fixed_cost, cost_per_km: spec.cost_per_km
+        }));
         const fleetProfiles = {
-            bike: [
-                { id: "BIKE-01", type: "bike", capacity: 10, speed_factor: 1.5, fixed_cost: 0, cost_per_km: 10 }, 
-                { id: "BIKE-02", type: "bike", capacity: 10, speed_factor: 1.5, fixed_cost: 0, cost_per_km: 10 },
-                { id: "BIKE-03", type: "bike", capacity: 10, speed_factor: 1.5, fixed_cost: 0, cost_per_km: 10 }
-            ],
-            van: [
-                // was `cost_cost_per_km`, which the API ignores, so this van silently got cost_per_km = 1
-                { id: "VAN-01", type: "van", capacity: 50, speed_factor: 1.0, fixed_cost: 10000, cost_per_km: 50 }
-            ]
+            bike: fleetOf("BIKE", 5, { type: "bike", capacity: 50,   speed_factor: 1.2, fixed_cost: 100,   cost_per_km: 1 }),
+            van:  fleetOf("VAN",  3, { type: "van",  capacity: 1000, speed_factor: 1.0, fixed_cost: 10000, cost_per_km: 5 })
         };
         let activeFleet = (vehicleChoice === 'all') ? null : fleetProfiles[vehicleChoice];
         
@@ -1550,7 +1570,7 @@ function bootCommandCenter() {
                 } else if (response.status === 429) {
                     alert("⚠️ Too many attempts. Please wait a few minutes and try again.");
                 } else if (response.status === 400 && /valid sequence/i.test(errorMsg)) {
-                    throw new Error("No feasible plan for these stops and vehicles.\n\nCheck parcel weights against vehicle capacity (a bike carries at most 10 stops) or choose a larger vehicle option.");
+                    throw new Error("No feasible plan for these stops and vehicles.\n\nCheck parcel weights against vehicle capacity: a bike carries at most 50 kg and 10 stops, a van at most 1,000 kg and 50 stops. Choose a larger vehicle option or split the job.");
                 } else {
                     throw new Error(errorMsg);
                 }
@@ -1602,13 +1622,7 @@ function bootCommandCenter() {
                     if (sidebar) sidebar.scrollTop = 0;
                     
                     downloadBtn.onclick = function() {
-                        const currentOpIntel = {
-                            fuel_saved: document.getElementById("stat-fuel") ? document.getElementById("stat-fuel").innerText : "₦0",
-                            efficiency: document.getElementById("stat-efficiency") ? document.getElementById("stat-efficiency").innerText : "0%",
-                            co2_saved: document.getElementById("stat-co2") ? document.getElementById("stat-co2").innerText : "0 kg",
-                            drops: data.routes.reduce((acc, route) => acc + (route.route ? route.route.length - 2 : 0), 0),
-                            total_mins: window.currentMissionMins ? window.currentMissionMins.toFixed(2) : 0
-                        };
+                        const currentOpIntel = window.runIntelForReport(data);
                         window.downloadSurveyManifest(data, currentOpIntel);
                     };
                 }
@@ -1838,23 +1852,26 @@ function bootCommandCenter() {
 
     window.initiateSubscriptionRenewal = function() {
         // The server is the authority on what each payment buys (PAYSTACK_PLANS on the API, keyed by amount).
-        // These figures are only used for the prompt text and must match that configuration.
+        // These figures are only used for the prompt text and must match that configuration, login.html and
+        // render.yaml: Daily Pass N3,000 / 1 day / 150 stops, Weekly Business N12,000 / 7 days / 1,000 stops,
+        // Monthly Pro N40,000 / 30 days / 5,000 stops.
         const planChoice = prompt(
             "💳 SELECT YOUR PLAN:\n\n" +
-            "1. Daily Pass (20 Stops) - ₦3,000\n" +
-            "2. Bi-Weekly Pro (200 Stops) - ₦25,000\n" +
-            "3. Monthly Enterprise (600 Stops) - ₦70,000\n\n" +
+            "1. Daily Pass (150 Stops) - ₦3,000\n" +
+            "2. Weekly Business (1,000 Stops) - ₦12,000\n" +
+            "3. Monthly Pro (5,000 Stops) - ₦40,000\n\n" +
+            "Each delivery in an optimization uses one stop. Renew before your plan ends and your unused stops carry over; after it ends they do not.\n\n" +
             "Enter 1, 2, or 3:"
         );
 
         let amountKobo, daysToAdd, stopLimit;
 
         if (planChoice === "1") {
-            amountKobo = 300000; daysToAdd = 1; stopLimit = 20;
+            amountKobo = 300000; daysToAdd = 1; stopLimit = 150;
         } else if (planChoice === "2") {
-            amountKobo = 2500000; daysToAdd = 14; stopLimit = 200;
+            amountKobo = 1200000; daysToAdd = 7; stopLimit = 1000;
         } else if (planChoice === "3") {
-            amountKobo = 7000000; daysToAdd = 30; stopLimit = 600;
+            amountKobo = 4000000; daysToAdd = 30; stopLimit = 5000;
         } else {
             alert("Invalid selection. Operation cancelled.");
             return;
@@ -1869,7 +1886,7 @@ function bootCommandCenter() {
             email: userEmail,
             amount: amountKobo,
             currency: "NGN",
-            ref: 'UYO-' + Math.floor((Math.random() * 1000000000) + 1),
+            ref: 'UYO-' + Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('').toUpperCase(),
             // The licence key travels with the payment so the signed Paystack webhook can apply it even if this tab closes.
             metadata: { license_key: licenseKey },
             callback: function(response) {
@@ -1884,7 +1901,9 @@ function bootCommandCenter() {
                 })
                 .then(async res => {
                     if (res.ok) {
-                        alert(`✅ Plan Activated! Access extended by ${daysToAdd} day(s) with a ${stopLimit}-stop limit.`);
+                        const done = await res.json().catch(() => ({}));
+                        const days = Number.isFinite(done.days_added) ? done.days_added : daysToAdd;   // the server decides what was bought
+                        alert(`✅ Plan Activated! Access extended by ${days} day(s).`);
                         location.reload(); 
                     } else {
                         const body = await res.json().catch(() => ({}));
