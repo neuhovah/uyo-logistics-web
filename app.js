@@ -175,7 +175,7 @@ window.authHeaders = function(extra) {
 
 // Returns true when the session is invalid and the user has been sent to the login page.
 window.handleAuthFailure = function(status) {
-    if (status === 401) {
+    if (status === 401 || status === 403) {
         localStorage.removeItem('uyo_license_key');
         window.location.href = "login.html";
         return true;
@@ -1035,34 +1035,11 @@ window.downloadSurveyManifest = function(routeData, opIntelData) {
 const activeLicenseKey = localStorage.getItem('uyo_license_key');
 
 if (!activeLicenseKey) {
-    console.warn("🔒 Unauthorized access attempt. Redirecting to Secure Login.");
+    console.warn("Unauthorized access attempt. Redirecting to Secure Login.");
     window.location.replace("login.html");
 } else {
-    console.log("🔄 Performing Background Validation Ping...");
-
+    // bootCommandCenter() calls window.fetchLifetimeMetrics() once, which validates the key (401/403/402).
     bootCommandCenter();
-
-    // 🔴 SYNCHRONIZATION FIX: Handshake explicitly dynamically tied to window.API_BASE_URL to avoid hardcoded domain blocks
-    fetch(`${window.API_BASE_URL}/api/vrp/history`, {
-        method: 'GET',
-        headers: {
-            'Content-Type': 'application/json',
-            'x-license-key': activeLicenseKey
-        }
-    })
-    .then(response => {
-        // 401 = unknown key. 402 (expired) deliberately does NOT log out, so the renewal prompt stays reachable.
-        if (response.status === 401 || response.status === 403) {
-            console.error("❌ Background Kill-Switch Triggered: License Expired.");
-            localStorage.removeItem('uyo_license_key');
-            window.location.replace("login.html");
-        } else {
-            console.log("✅ License Key Verified. Session secured.");
-        }
-    })
-    .catch(err => {
-        console.warn("⚠️ Validation ping network delay. Relying on endpoint interceptors.", err);
-    });
 }
 
 // ==============================================================================
