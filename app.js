@@ -96,8 +96,10 @@ window.routeLayerGroup = null;
 window.unassignedPinsLayer = null;
 window.liveFleetSocket = null;
 
-// v2.6.0+ state
-window.FEATURES = { reroute: false };       // API /push-reroute returns 501 until implemented
+// v2.8.0+ state
+window.FEATURES = { reroute: true };        // API v3.5.0 /push-reroute live
+window.vehicleRouteLayers = {};             // per-vehicle L.layerGroup for targeted reroute redraws
+window.lastVehiclePos = {};                 // per-vehicle {lat, lon, at} from live telemetry
 window.MAX_DISPLAY_ACCURACY_M = 150;        // fixes worse than this are drawn dimmed
 window.DEBUG_TELEMETRY = false;             // never log vehicle positions unless debugging
 window.RESEARCH_MODE = new URLSearchParams(window.location.search).get('research') === '1'; // adds &research=1 to driver links
@@ -674,6 +676,7 @@ window.deployMission = async function(vehicleId, gmapsUrl) {
             vehicle_id: String(vehicleId),
             route_plan: cleanPlan,                                  // List[RouteWaypoint]
             route_coords: cleanPlan.map(wp => [wp.lat, wp.lng]),    // legacy fallback
+            gmaps_url: gmapsUrl || null,
             fuel_saved: dispatchFuel,
             co2_saved: dispatchCo2,
             efficiency: dispatchEff
@@ -835,6 +838,10 @@ window.syncRouteGeometry = async function(vId) {
 window.handleTelemetryMessage = async function(rawData) {
     if (!rawData || typeof rawData !== 'object') return;
     if (rawData.type === 'auth_ok' || rawData.type === 'pong') return;   // control frames
+    if (rawData.type === 'reroute' && rawData.vehicle_id) {
+        window.showToast(`Route v${rawData.route_version || '?'} pushed to ${rawData.vehicle_id}.`, 6000);
+        return;
+    }
 
     if (window.DEBUG_TELEMETRY) console.debug(`WS [${new Date().toISOString()}]`, rawData);
 
@@ -852,6 +859,7 @@ window.handleTelemetryMessage = async function(rawData) {
             delete window.liveMarkers[vId];
         }
         delete window.lastTelemetry[vId];
+        delete window.lastVehiclePos[vId];
         return;
     }
 
@@ -880,6 +888,7 @@ window.handleTelemetryMessage = async function(rawData) {
         seq: seq !== null ? seq : (prev ? prev.seq : -1),
         at: nowMs
     };
+    window.lastVehiclePos[vId] = { lat: markerLat, lon: markerLng, at: Date.now() };
 
     if (!window.activeDeployments[vId]) {
         window.syncRouteGeometry(vId);   // not awaited: the marker must not wait for a network call
@@ -989,81 +998,275 @@ window.connectLiveFleet = function() {
 };
 
 window.triggerTrafficRecalculate = async function(vehicleId) {
-    // The API's /push-reroute is not implemented (it returns 501), and /solve-dynamic spends the
-    // client's paid stop quota. Until re-routing exists, do not burn stops for a result nobody receives.
     if (!window.FEATURES.reroute) {
-        alert("Live re-routing is not available yet. Your current route stays active; contact dispatch to change it.");
+        alert("Live re-routing is disabled.");
         return;
     }
 
-    const activeCoords = window.activeDeployments[vehicleId];
-    if (!activeCoords) {
-        alert("Cannot recalculate: No active GPS data found for this vehicle.");
+    const currentPlan = window.activeRoutePlans[vehicleId];
+    if (!Array.isArray(currentPlan) || currentPlan.length < 2) {
+        alert("Cannot recalculate: No active route plan found for this vehicle.");
+        return;
+    }
+
+    // Exclude depot anchors and any stops the driver already marked 'departed'.
+    const departedSeqs = new Set(
+        (window.stopEvents[vehicleId] || [])
+            .filter(ev => ev.event === 'departed' && ev.stop_seq != null)
+            .map(ev => Number(ev.stop_seq))
+    );
+
+    const deliveryById = new Map((window.dynamicDeliveries || []).map(d => [String(d.id), d]));
+    const remainingStops = currentPlan.filter((wp, idx) => {
+        if (!wp || wp.order_id === 'DEPOT' || wp.order_id === 'LIVE-ORIGIN') return false;
+        if (idx === 0 || idx === currentPlan.length - 1) return false;
+        if (departedSeqs.has(Number(wp.sequence))) return false;
+        return Number.isFinite(Number(wp.lat)) && Number.isFinite(Number(wp.lng ?? wp.lon));
+    });
+
+    if (remainingStops.length === 0) {
+        alert(`All delivery stops for ${vehicleId} are already completed.`);
         return;
     }
 
     const btn = document.getElementById(`recalc-btn-${vehicleId}`);
-
     try {
         if (btn) {
-            btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Checking Traffic...`;
+            btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Recalculating...`;
             btn.disabled = true;
         }
 
-        console.log(`🚦 Re-optimizing remaining drops for ${vehicleId} using time-aware logic...`);
+        // Prefer the vehicle's live GPS fix as origin; fall back to the saved dispatch hub.
+        const livePos = window.lastVehiclePos[vehicleId];
+        const useLiveOrigin = Boolean(livePos && window.isInsideUyoBounds(livePos.lat, livePos.lon));
+        const origin = useLiveOrigin
+            ? { lat: parseFloat(livePos.lat.toFixed(6)), lon: parseFloat(livePos.lon.toFixed(6)) }
+            : window.getDepotApiPayload();
 
-        const remainingDeliveries = window.dynamicDeliveries.length > 0 ? window.dynamicDeliveries : [];
+        const isBike = window.fleetRegistry[vehicleId] !== undefined
+            ? Boolean(window.fleetRegistry[vehicleId])
+            : String(vehicleId).toLowerCase().includes('bike');
 
-        if (remainingDeliveries.length === 0) {
-            alert("No remaining drops available to recalculate.");
-            return;
-        }
+        const fleetSpec = isBike
+            ? { id: vehicleId, type: "bike", capacity: 50, speed_factor: 1.2, fixed_cost: 100, cost_per_km: 1 }
+            : { id: vehicleId, type: "van", capacity: 1000, speed_factor: 1.0, fixed_cost: 10000, cost_per_km: 5 };
+
+        const remainingDeliveries = remainingStops.map((wp, i) => {
+            const orig = deliveryById.get(String(wp.order_id));
+            return {
+                id: String(wp.order_id || `REM-${i + 1}`),
+                lat: parseFloat(Number(wp.lat).toFixed(6)),
+                lon: parseFloat(Number(wp.lng ?? wp.lon).toFixed(6)),
+                weight: orig && Number(orig.weight) > 0 ? Number(orig.weight) : 1,
+                customer_name: String(wp.customer_name || 'Unknown Customer').slice(0, 120),
+                phone: String(wp.phone || 'N/A').slice(0, 32)
+            };
+        });
 
         const solveRes = await fetch(`${window.API_BASE_URL}/api/vrp/solve-dynamic`, {
             method: 'POST',
             headers: window.authHeaders(),
             body: JSON.stringify({
-                depot: window.getDepotApiPayload(),
+                depot: origin,
                 deliveries: remainingDeliveries,
-                // Same van figures as the API default (routes/vrp.py): 1,000 kg, not 50 (that was a stop count).
-                // This code is switched off (window.FEATURES.reroute = false); it assumes a van for any vehicle id.
-                fleet: [{ id: vehicleId, type: "van", capacity: 1000, speed_factor: 1.0, fixed_cost: 10000, cost_per_km: 5 }]
+                fleet: [fleetSpec]
             })
         });
 
         if (window.handleAuthFailure(solveRes.status)) return;
-        if (!solveRes.ok) throw new Error("Traffic Engine Failed.");
+        if (!solveRes.ok) {
+            const errBody = await solveRes.json().catch(() => ({}));
+            throw new Error(window.describeLocationErrors(window.formatApiError(errBody, `Traffic Engine Failed (${solveRes.status})`)));
+        }
+
         const data = await solveRes.json();
         window.captureSolveResult(data);
 
-        if (data.traffic_multiplier > 1.0) {
-            console.warn(`⚠️ High Traffic Detected! Penalty applied: ${data.traffic_multiplier}x`);
-            document.body.style.borderTop = "5px solid #f97316";
-            setTimeout(() => document.body.style.borderTop = "none", 5000);
+        const solvedRoutes = Array.isArray(data.routes) ? data.routes : [];
+        const solved = solvedRoutes.find(r => r.route && r.route.length > 2) || solvedRoutes[0];
+        if (!solved || !Array.isArray(solved.route) || solved.route.length < 3) {
+            throw new Error("Solver returned no feasible reroute for remaining stops.");
         }
 
-        const newMapUrl = "https://www.google.com/maps/dir/?api=1";
+        if (data.traffic_multiplier > 1.0) {
+            document.body.style.borderTop = "5px solid #f97316";
+            setTimeout(() => { document.body.style.borderTop = "none"; }, 5000);
+        }
+
+        const hubLabel = window.depotLocation.label || 'Command Center Depot';
+        const originLabel = useLiveOrigin ? `${vehicleId} Live Position` : hubLabel;
+        const locDict = { 0: [origin.lat, origin.lon], "0": [origin.lat, origin.lon], depot: [origin.lat, origin.lon] };
+        const metaDict = {
+            0: { id: useLiveOrigin ? 'LIVE-ORIGIN' : 'DEPOT', customer_name: originLabel, phone: 'N/A' },
+            "0": { id: useLiveOrigin ? 'LIVE-ORIGIN' : 'DEPOT', customer_name: originLabel, phone: 'N/A' }
+        };
+        remainingDeliveries.forEach((d, idx) => {
+            locDict[idx + 1] = [d.lat, d.lon];
+            locDict[String(idx + 1)] = [d.lat, d.lon];
+            locDict[d.id] = [d.lat, d.lon];
+            metaDict[idx + 1] = d;
+            metaDict[String(idx + 1)] = d;
+            metaDict[d.id] = d;
+        });
+
+        const newRoutePlan = [];
+        const gpsPath = [];
+        let seqNum = 1;
+        solved.route.forEach((node, idx) => {
+            const isReturnToOrigin = idx === solved.route.length - 1;
+            const coords = isReturnToOrigin
+                ? [window.depotLocation.lat, window.depotLocation.lon]
+                : locDict[node];
+            const meta = isReturnToOrigin
+                ? { id: 'DEPOT', customer_name: hubLabel, phone: 'N/A' }
+                : (metaDict[node] || { id: 'DEPOT', customer_name: originLabel, phone: 'N/A' });
+            if (coords) {
+                gpsPath.push(coords);
+                newRoutePlan.push({
+                    sequence: seqNum++,
+                    lat: coords[0],
+                    lng: coords[1],
+                    customer_name: String(meta.customer_name || hubLabel).slice(0, 120),
+                    phone: String(meta.phone || 'N/A').slice(0, 32),
+                    order_id: String(meta.id || `ORD-${seqNum}`).slice(0, 64)
+                });
+            }
+        });
+
+        if (gpsPath.length < 2) throw new Error("Reroute geometry had fewer than 2 valid coordinates.");
+
+        const originCoord = gpsPath[0];
+        const destCoord = gpsPath[gpsPath.length - 1];
+        const waypointsStr = gpsPath.length > 2
+            ? gpsPath.slice(1, -1).map(c => `${c[0]},${c[1]}`).join('|')
+            : '';
+        const newMapUrl = `https://www.google.com/maps/dir/?api=1&origin=${originCoord[0]},${originCoord[1]}&destination=${destCoord[0]},${destCoord[1]}${waypointsStr ? '&waypoints=' + waypointsStr : ''}&travelmode=driving`;
 
         const pushRes = await fetch(`${window.API_BASE_URL}/api/vrp/push-reroute`, {
             method: 'POST',
             headers: window.authHeaders(),
             body: JSON.stringify({
                 vehicle_id: vehicleId,
-                new_gmaps_url: encodeURIComponent(newMapUrl)
+                route_plan: newRoutePlan,
+                new_gmaps_url: newMapUrl,
+                reason: `Live traffic reroute (${data.traffic_multiplier || 1}x)`
             })
         });
 
-        if (pushRes.ok) {
-            alert(`✅ New Traffic-Aware Route Sent to ${vehicleId} Driver!`);
-        } else if (pushRes.status === 501) {
-            alert("Re-routing is not implemented on the server yet.");
-        } else {
-            throw new Error(`Push failed (${pushRes.status}).`);
+        if (window.handleAuthFailure(pushRes.status)) return;
+        if (!pushRes.ok) {
+            const errBody = await pushRes.json().catch(() => ({}));
+            throw new Error(window.formatApiError(errBody, `Push failed (${pushRes.status})`));
         }
 
+        const pushData = await pushRes.json();
+
+        // Fetch road geometry via OSRM (fallback to straight-line preview) and redraw only this vehicle
+        let routeCoords = null;
+        try {
+            const coordStr = gpsPath.map(c => `${c[1]},${c[0]}`).join(';');
+            const r1 = await fetch(`https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson`);
+            if (r1.ok) {
+                const od = await r1.json();
+                if (od && od.code === 'Ok') routeCoords = od.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
+            }
+        } catch (e) { /* fallback below */ }
+        const straightLinePreview = !routeCoords;
+        if (straightLinePreview) routeCoords = gpsPath;
+
+        const color = window.fleetColors[vehicleId] || (isBike ? window.ROUTE_PALETTES.bike[0] : window.ROUTE_PALETTES.van[0]);
+        const routeWeight = isBike ? 3.5 : 5;
+        const theme = window.getCartographicTheme();
+
+        if (!window.vehicleRouteLayers[vehicleId]) {
+            window.vehicleRouteLayers[vehicleId] = L.layerGroup().addTo(window.routeLayerGroup);
+        } else {
+            window.vehicleRouteLayers[vehicleId].clearLayers();
+        }
+        const vGroup = window.vehicleRouteLayers[vehicleId];
+
+        const casing = L.polyline(routeCoords, {
+            color: theme.casingColor,
+            weight: routeWeight + 3.5,
+            opacity: theme.casingOpacity,
+            lineCap: 'round',
+            lineJoin: 'round',
+            pane: 'routeCasingPane',
+            interactive: false
+        }).addTo(vGroup);
+        window._routeCasings.push(casing);
+
+        const routeLine = L.polyline(routeCoords, {
+            color: color,
+            weight: routeWeight,
+            opacity: 0.95,
+            lineCap: 'round',
+            lineJoin: 'round',
+            pane: 'routePane',
+            dashArray: straightLinePreview ? '6, 8' : null
+        }).addTo(vGroup);
+
+        newRoutePlan.forEach((wp, idx) => {
+            if (idx === 0 || idx === newRoutePlan.length - 1) return;
+            const stopNum = idx;
+            const popupHtml = `
+                <div style="text-align: center;">
+                    <span style="display: inline-block; font-size: 10px; font-weight: 800; color: #ffffff; background: #0f172a; border: 1.5px solid ${color}; padding: 1px 7px; border-radius: 999px; margin-bottom: 4px;">${window.escapeHtml(vehicleId)} ? Stop #${stopNum} (v${pushData.route_version})</span><br>
+                    <b style="color: #1f2937;">Drop-off: ${window.escapeHtml(wp.customer_name || 'Unknown')}</b><br>
+                    <span style="font-size: 11px; color: #4b5563;">📞 ${window.escapeHtml(wp.phone || 'N/A')}</span><br>
+                    <span style="font-size: 10px; font-weight: bold; color: #0d9488;">Order ID: ${window.escapeHtml(wp.order_id)}</span>
+                </div>
+            `;
+            L.marker([wp.lat, wp.lng], {
+                icon: L.divIcon({
+                    className: 'seq',
+                    html: `<div style="background: #0f172a; color: #ffffff; border: 2.5px solid ${color}; border-radius: 50%; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 11px; box-shadow: 0 2px 6px rgba(0,0,0,0.65);">${stopNum}</div>`,
+                    iconSize: [24, 24],
+                    iconAnchor: [12, 12],
+                    popupAnchor: [0, -12]
+                }),
+                pane: 'poiPane'
+            }).addTo(vGroup)
+              .bindTooltip(`${vehicleId} • Stop #${stopNum} (v${pushData.route_version})`, { direction: 'top', offset: [0, -10] })
+              .bindPopup(popupHtml);
+        });
+
+        try {
+            if (typeof L.polylineDecorator === 'function') {
+                const arrowSize = isBike ? 11 : 13;
+                const decorator = L.polylineDecorator(routeLine, {
+                    patterns: [{
+                        offset: 35,
+                        repeat: 85,
+                        symbol: L.Symbol.arrowHead({
+                            pixelSize: arrowSize,
+                            polygon: true,
+                            pathOptions: {
+                                color: theme.arrowStroke,
+                                fillColor: theme.arrowFill,
+                                fillOpacity: 0.95,
+                                weight: 1,
+                                pane: 'routeArrowPane'
+                            }
+                        })
+                    }]
+                }).addTo(vGroup);
+                decorator._arrowSize = arrowSize;
+                window._routeArrows.push(decorator);
+            }
+        } catch (err) { /* ignore decorator errors */ }
+
+        window.activeRoutePlans[vehicleId] = newRoutePlan;
+        window.activeDeployments[vehicleId] = routeCoords;
+        window.fleetDropCounts[vehicleId] = Math.max(0, newRoutePlan.length - 2);
+        window.updateLegendActiveRoutes();
+
+        window.showToast(`Reroute v${pushData.route_version} sent to ${vehicleId} (${window.fleetDropCounts[vehicleId]} remaining stops).`, 8000);
     } catch (err) {
         console.error("Reroute Error:", err);
-        alert("Failed to calculate new traffic route.");
+        alert(`Failed to recalculate route for ${vehicleId}:
+
+${err.message}`);
     } finally {
         if (btn) {
             btn.innerHTML = `<i class="fa-solid fa-code-merge"></i> Recalculate Traffic`;
@@ -1203,7 +1406,7 @@ if (!activeLicenseKey) {
 // ==============================================================================
 function bootCommandCenter() {
 
-    console.log("🚀 Uyo Logistics Engine v2.7.2 LOADED - Unified Telemetry, Synced Legend & Cloud Tenant Hub Active");
+    console.log("🚀 Uyo Logistics Engine v2.8.0 LOADED - Live Traffic Rerouting, Synced Legend & Cloud Tenant Hub Active");
 
     // Restore this license's saved dispatch hub before initializing the map
     window.depotLocation = window.loadTenantDepot();
@@ -2215,6 +2418,8 @@ function bootCommandCenter() {
         window.currentMetrics = null;
         window.currentAssumptions = null;
         window.currentWarnings = [];
+        window.vehicleRouteLayers = {};
+        window.lastVehiclePos = {};
         window.lastTelemetry = {};
         window.routeSyncState = {};
         window.stopEvents = {};
@@ -2387,6 +2592,7 @@ function bootCommandCenter() {
             window.routesStaleDueToDepotMove = false;
             window.activeDeployments = {};
             window.activeRoutePlans = {}; // Reset payloads
+            window.vehicleRouteLayers = {};
             window.activeDeploymentsMins = {};
             window.sessionMetricsCommitted = false;
 
@@ -2548,6 +2754,9 @@ function bootCommandCenter() {
             window.activeDeployments[vId] = routeCoords;
             window.activeDeploymentsMins[vId] = parseFloat(durationMin);
 
+            const vLayerGroup = L.layerGroup().addTo(window.routeLayerGroup);
+            window.vehicleRouteLayers[vId] = vLayerGroup;
+
             // Level-separated casing beneath route core for crisp contrast across Dark, Light, and Satellite basemaps
             const routeCasing = L.polyline(routeCoords, {
                 color: theme.casingColor,
@@ -2557,7 +2766,7 @@ function bootCommandCenter() {
                 lineJoin: 'round',
                 pane: 'routeCasingPane',
                 interactive: false
-            }).addTo(window.routeLayerGroup);
+            }).addTo(vLayerGroup);
             window._routeCasings.push(routeCasing);
 
             const routeLine = L.polyline(routeCoords, {
@@ -2568,7 +2777,7 @@ function bootCommandCenter() {
                 lineJoin: 'round',
                 pane: 'routePane',
                 dashArray: straightLinePreview ? '6, 8' : null
-            }).addTo(window.routeLayerGroup);
+            }).addTo(vLayerGroup);
 
             // Map waypoints to the backend RouteWaypoint structure while rendering popups
             let currentRoutePlan = [];
@@ -2621,7 +2830,7 @@ function bootCommandCenter() {
                                 popupAnchor: [12 - anchorX, -anchorY]
                             }),
                             pane: 'poiPane'
-                        }).addTo(window.routeLayerGroup)
+                        }).addTo(vLayerGroup)
                           .bindTooltip(`${vId} • Stop #${stopNum}`, { direction: 'top', offset: [0, -10] })
                           .bindPopup(popupHtml);
                     }
@@ -2651,7 +2860,7 @@ function bootCommandCenter() {
                                 }
                             })
                         }]
-                    }).addTo(window.routeLayerGroup);
+                    }).addTo(vLayerGroup);
                     decorator._arrowSize = arrowSize;
                     window._routeArrows.push(decorator);
                 }
