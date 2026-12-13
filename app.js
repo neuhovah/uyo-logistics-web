@@ -325,6 +325,8 @@ window.loadTenantDepot = function() {
     }
 };
 
+window._depotWriteSeq = 0;
+
 window.saveTenantDepot = function(nextDepot) {
     const lat = Number(nextDepot?.lat);
     const lon = Number(nextDepot?.lon);
@@ -337,7 +339,7 @@ window.saveTenantDepot = function(nextDepot) {
         label: String(nextDepot?.label || '').trim().slice(0, 120) || 'Main Dispatch Hub',
         address: String(nextDepot?.address || '').trim().slice(0, 160) || `${lat.toFixed(5)}, ${lon.toFixed(5)}`,
         configured: true,
-        updatedAt: new Date().toISOString()
+        updatedAt: nextDepot?.updatedAt || nextDepot?.updated_at || new Date().toISOString()
     };
     try {
         localStorage.setItem(window._getDepotStorageKey(), JSON.stringify(clean));
@@ -346,6 +348,96 @@ window.saveTenantDepot = function(nextDepot) {
     }
     window.depotLocation = clean;
     return clean;
+};
+
+window.fetchTenantDepotFromServer = async function() {
+    if (!localStorage.getItem('uyo_license_key')) return null;
+    try {
+        const response = await fetch(`${window.API_BASE_URL}/api/tenant/depot?_t=${Date.now()}`, {
+            method: 'GET',
+            cache: 'no-store',
+            headers: window.authHeaders()
+        });
+        if (window.handleAuthFailure(response.status)) return null;
+        if (!response.ok) return null;
+
+        const data = await response.json();
+        if (data && data.configured) {
+            const lat = Number(data.lat);
+            const lon = Number(data.lon);
+            if (!window.isInsideUyoBounds(lat, lon)) return null;
+            return {
+                configured: true,
+                lat: parseFloat(lat.toFixed(6)),
+                lon: parseFloat(lon.toFixed(6)),
+                label: String(data.label || '').trim().slice(0, 120) || 'Main Dispatch Hub',
+                address: String(data.address || '').trim().slice(0, 160) || `${lat.toFixed(5)}, ${lon.toFixed(5)}`,
+                updatedAt: data.updated_at || null
+            };
+        }
+        return { configured: false };
+    } catch (err) {
+        console.warn("Could not fetch cloud dispatch hub:", err);
+        return null;
+    }
+};
+
+window.pushTenantDepotToServer = async function(depotObj, options = {}) {
+    if (!localStorage.getItem('uyo_license_key')) return null;
+    const silent = Boolean(options.silent);
+    const writeSeq = options.writeSeq;
+    try {
+        const response = await fetch(`${window.API_BASE_URL}/api/tenant/depot`, {
+            method: 'PUT',
+            headers: window.authHeaders(),
+            body: JSON.stringify({
+                lat: depotObj.lat,
+                lon: depotObj.lon,
+                label: depotObj.label,
+                address: depotObj.address
+            })
+        });
+        if (window.handleAuthFailure(response.status)) return null;
+
+        if (response.status === 402) {
+            if (!silent) {
+                window.showToast("Hub saved locally. Renew your subscription to sync across devices.", 8000);
+            }
+            return null;
+        }
+
+        if (!response.ok) {
+            const errBody = await response.json().catch(() => ({}));
+            const msg = window.formatApiError(errBody, `HTTP ${response.status}`);
+            console.warn("Cloud dispatch hub sync rejected:", msg);
+            if (!silent) {
+                window.showToast(`Hub saved locally, but cloud sync failed (${msg}).`, 8000);
+            }
+            return null;
+        }
+
+        const data = await response.json();
+        if (writeSeq === undefined || writeSeq === window._depotWriteSeq) {
+            const synced = window.saveTenantDepot({
+                lat: data.lat ?? depotObj.lat,
+                lon: data.lon ?? depotObj.lon,
+                label: data.label ?? depotObj.label,
+                address: data.address ?? depotObj.address,
+                updatedAt: data.updated_at || depotObj.updatedAt
+            });
+            if (!silent) {
+                window.showToast(`Hub synced to cloud: ${synced.label} (${synced.lat.toFixed(4)}, ${synced.lon.toFixed(4)}).`, 6000);
+            }
+            return synced;
+        }
+        return data;
+    } catch (err) {
+        console.warn("Cloud dispatch hub sync failed:", err);
+        if (!silent) {
+            window.showToast(`Hub saved locally (${depotObj.label}). Cloud sync unavailable right now.`, 7000);
+        }
+        return null;
+    }
 };
 
 // Strict 2-field payload for API requests so backend schema validation never sees extra UI metadata.
@@ -1111,7 +1203,7 @@ if (!activeLicenseKey) {
 // ==============================================================================
 function bootCommandCenter() {
 
-    console.log("🚀 Uyo Logistics Engine v2.7.1 LOADED - Unified Telemetry, Synced Legend & Tenant Hub Active");
+    console.log("🚀 Uyo Logistics Engine v2.7.2 LOADED - Unified Telemetry, Synced Legend & Cloud Tenant Hub Active");
 
     // Restore this license's saved dispatch hub before initializing the map
     window.depotLocation = window.loadTenantDepot();
@@ -1578,6 +1670,8 @@ function bootCommandCenter() {
     }
 
     function applyDepotUpdate(nextDepot, flyToHub = false) {
+        window._depotWriteSeq += 1;
+        const seq = window._depotWriteSeq;
         const saved = window.saveTenantDepot(nextDepot);
         depotMarker.setLatLng([saved.lat, saved.lon]);
         depotMarker.setIcon(createDepotIcon(false));
@@ -1595,8 +1689,32 @@ function bootCommandCenter() {
         if (flyToHub) {
             window.map.flyTo([saved.lat, saved.lon], Math.max(window.map.getZoom(), 15), { duration: 1.2 });
         }
-        window.showToast(`Hub locked at ${saved.label} (${saved.lat.toFixed(4)}, ${saved.lon.toFixed(4)}).`, 6000);
+        window.pushTenantDepotToServer(saved, { writeSeq: seq });
         return saved;
+    }
+
+    async function syncTenantDepotOnBoot() {
+        const startSeq = window._depotWriteSeq;
+        const remote = await window.fetchTenantDepotFromServer();
+        if (!remote || window._depotPlacementMode || window._depotWriteSeq !== startSeq) return;
+
+        if (remote.configured) {
+            const wasConfigured = Boolean(window.depotLocation.configured);
+            const moved = Math.abs(window.depotLocation.lat - remote.lat) > 0.00005 ||
+                          Math.abs(window.depotLocation.lon - remote.lon) > 0.00005;
+            const saved = window.saveTenantDepot(remote);
+            depotMarker.setLatLng([saved.lat, saved.lon]);
+            depotMarker.setIcon(createDepotIcon(false));
+            depotMarker.setPopupContent(buildDepotPopup());
+            onboardingBanner.style.display = 'none';
+
+            if ((!wasConfigured || moved) && Object.keys(window.activeDeployments || {}).length === 0) {
+                window.map.setView([saved.lat, saved.lon], Math.max(window.map.getZoom(), 13));
+            }
+        } else if (window.depotLocation.configured) {
+            // One-time silent migration: push an existing localStorage hub up to Supabase.
+            window.pushTenantDepotToServer(window.depotLocation, { silent: true, writeSeq: startSeq });
+        }
     }
 
     window.startDepotMoveMode = function() {
@@ -2658,4 +2776,5 @@ function bootCommandCenter() {
     };
 
     window.fetchLifetimeMetrics();
+    syncTenantDepotOnBoot();
 }
