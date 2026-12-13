@@ -117,17 +117,78 @@ window._routeArrows = [];
 window._depotPlacementMode = false;
 window._depotPendingLatLng = null;
 window.routesStaleDueToDepotMove = false;
+window.fleetDropCounts = {};
+
+// Single source of truth shared by renderRoutes(), syncRouteGeometry(), and the Spatial Legend.
+window.ROUTE_PALETTES = Object.freeze({
+    van:  ['#f59e0b', '#fb923c', '#facc15', '#f472b6', '#fb7185'],
+    bike: ['#38bdf8', '#22d3ee', '#34d399', '#818cf8', '#a855f7']
+});
 
 window.getCartographicTheme = function() {
-    const isLight = window._currentBasemap === 'light';
+    const mode = window._currentBasemap || 'dark';
+    if (mode === 'light') {
+        return {
+            casingColor:         '#ffffff',
+            casingOpacity:       0.92,
+            boundaryColor:       '#475569',
+            boundaryOpacity:     0.75,
+            boundaryWeight:      1.75,
+            boundaryFillOpacity: 0.03,
+            arrowFill:           '#0f172a',
+            arrowStroke:         '#ffffff'
+        };
+    }
+    if (mode === 'satellite') {
+        return {
+            casingColor:         '#020617',
+            casingOpacity:       0.95,
+            boundaryColor:       '#f8fafc',
+            boundaryOpacity:     0.92,
+            boundaryWeight:      2.25,
+            boundaryFillOpacity: 0.04,
+            arrowFill:           '#ffffff',
+            arrowStroke:         '#020617'
+        };
+    }
     return {
-        casingColor:     isLight ? '#ffffff' : '#0f172a',
-        casingOpacity:   isLight ? 0.92      : 0.90,
-        boundaryColor:   isLight ? '#475569' : '#94a3b8',
-        boundaryOpacity: isLight ? 0.70      : 0.60,
-        arrowFill:       isLight ? '#0f172a' : '#ffffff',
-        arrowStroke:     isLight ? '#ffffff' : '#0f172a'
+        casingColor:         '#0f172a',
+        casingOpacity:       0.90,
+        boundaryColor:       '#94a3b8',
+        boundaryOpacity:     0.65,
+        boundaryWeight:      1.75,
+        boundaryFillOpacity: 0.03,
+        arrowFill:           '#ffffff',
+        arrowStroke:         '#0f172a'
     };
+};
+
+window.updateLegendActiveRoutes = function() {
+    const container = document.getElementById('legend-active-routes');
+    if (!container) return;
+    const ids = Object.keys(window.fleetColors || {});
+    if (ids.length === 0) {
+        container.innerHTML = '';
+        container.style.display = 'none';
+        return;
+    }
+    const rows = ids.map(vId => {
+        const color = window.fleetColors[vId];
+        const isBike = Boolean(window.fleetRegistry[vId]);
+        const lineH = isBike ? '3.5px' : '5px';
+        const kind = isBike ? 'Bike' : 'Van';
+        const drops = window.fleetDropCounts[vId];
+        const meta = Number.isFinite(drops) ? `${kind} • ${drops} ${drops === 1 ? 'stop' : 'stops'}` : kind;
+        return `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; line-height:1.5;">
+            <span style="display:flex; align-items:center; min-width:0;">
+                <span style="display:inline-block; width:14px; height:${lineH}; background:${color}; border:1px solid #0f172a; border-radius:2px; margin-right:6px; flex-shrink:0;"></span>
+                <span style="font-weight:700; color:#f3f4f6; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${window.escapeHtml(vId)}</span>
+            </span>
+            <span style="font-size:9px; color:#9ca3af; white-space:nowrap;">${meta}</span>
+        </div>`;
+    }).join('');
+    container.innerHTML = `<div style="font-weight:bold; margin-top:8px; margin-bottom:4px; border-bottom:1px solid #374151; padding-bottom:2px;">Active Routes (${ids.length})</div>${rows}`;
+    container.style.display = 'block';
 };
 
 // --- 0.0 SMALL SHARED HELPERS ---
@@ -664,7 +725,10 @@ window.syncRouteGeometry = async function(vId) {
                     pane: 'routePane'
                 }).addTo(window.routeLayerGroup);
 
+                window.fleetRegistry[vId] = isBike;
+                window.fleetColors[vId] = routeColor;
                 window.activeDeployments[vId] = extractedCoords;
+                window.updateLegendActiveRoutes();
                 console.log(`✅ Global Sync Complete: Route drawn for ${vId}`);
             }
         }
@@ -757,7 +821,7 @@ window.handleTelemetryMessage = async function(rawData) {
             pane: 'poiPane',
             zIndexOffset: 1000,
             opacity: lowAccuracy ? 0.45 : 1
-        }).addTo(window.map);
+        }).addTo(window.map).bindTooltip(`${vId} • Live`, { direction: 'top', offset: [0, -12] });
     }
 
     // --- Strict Deviation Alert Mapping ---
@@ -1047,7 +1111,7 @@ if (!activeLicenseKey) {
 // ==============================================================================
 function bootCommandCenter() {
 
-    console.log("🚀 Uyo Logistics Engine v2.7.0 LOADED - Unified Telemetry, Cartography & Tenant Hub Active");
+    console.log("🚀 Uyo Logistics Engine v2.7.1 LOADED - Unified Telemetry, Synced Legend & Tenant Hub Active");
 
     // Restore this license's saved dispatch hub before initializing the map
     window.depotLocation = window.loadTenantDepot();
@@ -1089,7 +1153,12 @@ function bootCommandCenter() {
     const mapLegend = L.control({ position: 'bottomleft' });
     mapLegend.onAdd = function () {
         const div = L.DomUtil.create('div', 'info legend');
-        div.style.cssText = "background-color: rgba(31, 41, 55, 0.92); border-radius: 8px; border: 1px solid #374151; box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.5); color: #e5e7eb; font-family: ui-sans-serif, system-ui, sans-serif; backdrop-filter: blur(4px); overflow: hidden; transition: all 0.3s ease; margin-bottom: 5px;";
+        div.style.cssText = "background-color: rgba(31, 41, 55, 0.94); border-radius: 8px; border: 1px solid #374151; box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.55); color: #e5e7eb; font-family: ui-sans-serif, system-ui, sans-serif; backdrop-filter: blur(4px); overflow: hidden; transition: all 0.3s ease; margin-bottom: 5px; min-width: 196px; max-width: 240px;";
+        const buildSwatchBar = (palette, heightPx) =>
+            `<span style="display:inline-flex; width:26px; height:${heightPx}px; border:1px solid #0f172a; border-radius:2px; overflow:hidden; margin-right:6px; flex-shrink:0;">` +
+            palette.map(c => `<span style="flex:1; background:${c};"></span>`).join('') +
+            `</span>`;
+        const t = window.getCartographicTheme();
         div.innerHTML = `
             <div id="legend-header" style="padding: 8px 12px; cursor: pointer; display: flex; align-items: center; justify-content: space-between; user-select: none;">
                 <span style="font-weight: 900; color: #60a5fa; text-transform: uppercase; letter-spacing: 0.05em; font-size: 10px;">
@@ -1098,16 +1167,18 @@ function bootCommandCenter() {
                 <i id="legend-chevron" class="fa-solid fa-chevron-up" style="font-size: 10px; margin-left: 14px; transition: transform 0.3s ease;"></i>
             </div>
 
-            <div id="legend-content" style="padding: 0 12px 12px 12px; font-size: 11px; line-height: 1.8; display: none;">
+            <div id="legend-content" style="padding: 0 12px 12px 12px; font-size: 11px; line-height: 1.75; display: none; max-height: min(46vh, 340px); overflow-y: auto;">
                 <div style="display: flex; align-items: center;">
-                    <span style="display: inline-block; width: 16px; height: 5px; background: #f59e0b; border: 1px solid #0f172a; border-radius: 2px; margin-right: 6px;"></span> Van Route (Heavy)
+                    ${buildSwatchBar(window.ROUTE_PALETTES.van, 5)} Van Routes (Warm)
                 </div>
                 <div style="display: flex; align-items: center;">
-                    <span style="display: inline-block; width: 16px; height: 3.5px; background: #38bdf8; border: 1px solid #0f172a; border-radius: 2px; margin-right: 6px;"></span> Bike Route (Agile)
+                    ${buildSwatchBar(window.ROUTE_PALETTES.bike, 4)} Bike Routes (Cool)
                 </div>
                 <div style="display: flex; align-items: center;">
-                    <span style="display: inline-block; width: 16px; border-top: 2px dashed #94a3b8; margin-right: 6px;"></span> Operations Boundary
+                    <span id="legend-boundary-swatch" style="display: inline-block; width: 26px; border-top: 2px dashed ${t.boundaryColor}; margin-right: 6px; flex-shrink: 0;"></span> Operations Boundary
                 </div>
+
+                <div id="legend-active-routes" style="display: none;"></div>
 
                 <div style="font-weight: bold; margin-top: 8px; margin-bottom: 4px; border-bottom: 1px solid #374151; padding-bottom: 2px;">Market Hotspots (Gi*)</div>
                 <div style="display: flex; height: 10px; margin-top: 4px; border-radius: 2px; overflow: hidden; border: 1px solid #4b5563;">
@@ -1143,6 +1214,7 @@ function bootCommandCenter() {
             </div>
         `;
         L.DomEvent.disableClickPropagation(div);
+        L.DomEvent.disableScrollPropagation(div);
 
         const header = div.querySelector('#legend-header');
         const content = div.querySelector('#legend-content');
@@ -1205,10 +1277,10 @@ function bootCommandCenter() {
             const t = window.getCartographicTheme();
             return {
                 color: t.boundaryColor,
-                weight: 1.75,
+                weight: t.boundaryWeight,
                 opacity: t.boundaryOpacity,
                 fillColor: t.boundaryColor,
-                fillOpacity: 0.03,
+                fillOpacity: t.boundaryFillOpacity,
                 dashArray: '6, 6',
                 interactive: false
             };
@@ -1254,6 +1326,8 @@ function bootCommandCenter() {
                 layer.setStyle(layerStyles.boundaries());
             }
         });
+        const boundarySwatch = document.getElementById('legend-boundary-swatch');
+        if (boundarySwatch) boundarySwatch.style.borderTopColor = t.boundaryColor;
         (window._routeCasings || []).forEach(casing => {
             if (window.map.hasLayer(casing) && typeof casing.setStyle === 'function') {
                 casing.setStyle({ color: t.casingColor, opacity: t.casingOpacity });
@@ -2012,6 +2086,8 @@ function bootCommandCenter() {
         window._routeCasings = [];
         window._routeArrows = [];
         window.fleetColors = {};
+        window.fleetDropCounts = {};
+        window.updateLegendActiveRoutes();
         window.routesStaleDueToDepotMove = false;
         window.dynamicDeliveries = [];
         window.activeDeployments = {};
@@ -2076,8 +2152,15 @@ function bootCommandCenter() {
         const timeSavedEl = document.getElementById('time-saved-val');
         const co2SavedEl = document.getElementById('co2-saved-val');
 
-        if (timeSavedEl) timeSavedEl.innerText = `${pe.time_saved_mins.toFixed(1)} mins`;
-        if (co2SavedEl) co2SavedEl.innerText = `${pe.co2_saved.toFixed(2)} kg`;
+        const zeroNote = "0.0 indicates single-stop vehicles or an entry order that already matched the optimal path.";
+        if (timeSavedEl) {
+            timeSavedEl.innerText = `${pe.time_saved_mins.toFixed(1)} mins`;
+            timeSavedEl.title = pe.time_saved_mins > 0 ? "Estimated travel time saved vs. entry order" : zeroNote;
+        }
+        if (co2SavedEl) {
+            co2SavedEl.innerText = `${pe.co2_saved.toFixed(2)} kg`;
+            co2SavedEl.title = pe.co2_saved > 0 ? "Estimated CO2 avoided vs. entry order" : zeroNote;
+        }
     };
 
     window.solveAndDisplay = async function() {
@@ -2163,6 +2246,7 @@ function bootCommandCenter() {
 
             const peRaw = data.physics_engine || {};
             window.currentPhysicsEngine = {
+                time_saved_mins: Number(peRaw.time_saved_mins) || 0,
                 fuel_saved: Number(peRaw.fuel_saved) || 0,
                 co2_saved: Number(peRaw.co2_saved) || 0,
                 efficiency: Number(peRaw.efficiency) || 0
@@ -2180,6 +2264,8 @@ function bootCommandCenter() {
             window._routeCasings = [];
             window._routeArrows = [];
             window.fleetColors = {};
+            window.fleetDropCounts = {};
+            window.updateLegendActiveRoutes();
             window.routesStaleDueToDepotMove = false;
             window.activeDeployments = {};
             window.activeRoutePlans = {}; // Reset payloads
@@ -2258,8 +2344,8 @@ function bootCommandCenter() {
 
         window._routeCasings = [];
         window._routeArrows = [];
-        const VAN_PALETTE  = ['#f59e0b', '#fb923c', '#f472b6', '#facc15', '#fb7185'];
-        const BIKE_PALETTE = ['#38bdf8', '#22d3ee', '#a855f7', '#34d399', '#818cf8'];
+        const VAN_PALETTE  = window.ROUTE_PALETTES.van;
+        const BIKE_PALETTE = window.ROUTE_PALETTES.bike;
         let vanIdx = 0;
         let bikeIdx = 0;
         const pinOccupancy = {};
@@ -2285,6 +2371,7 @@ function bootCommandCenter() {
                 : VAN_PALETTE[vanIdx++ % VAN_PALETTE.length];
             const routeWeight = isBike ? 3.5 : 5;
             window.fleetColors[vId] = color;
+            window.fleetDropCounts[vId] = dropsCount;
 
             const gpsPath = r.route.map(node => locDict[node]).filter(Boolean);
             if (gpsPath.length < 2) continue;
@@ -2385,9 +2472,10 @@ function bootCommandCenter() {
                     });
 
                     if (idx !== 0 && idx !== r.route.length - 1) {
-                        // Dynamic UI Popup for drivers showing the mapped customer metadata (escaped: free text)
+                        const stopNum = idx; // 1-based delivery stop number (depot is idx 0); backend sequenceCounter remains unchanged
                         const popupHtml = `
                             <div style="text-align: center;">
+                                <span style="display: inline-block; font-size: 10px; font-weight: 800; color: #ffffff; background: #0f172a; border: 1.5px solid ${color}; padding: 1px 7px; border-radius: 999px; margin-bottom: 4px;">${window.escapeHtml(vId)} ? Stop #${stopNum}</span><br>
                                 <b style="color: #1f2937;">Drop-off: ${window.escapeHtml(meta.customer_name || 'Unknown')}</b><br>
                                 <span style="font-size: 11px; color: #4b5563;">📞 ${window.escapeHtml(meta.phone || 'N/A')}</span><br>
                                 <span style="font-size: 10px; font-weight: bold; color: #0d9488;">Order ID: ${window.escapeHtml(meta.id)}</span>
@@ -2409,13 +2497,15 @@ function bootCommandCenter() {
                         L.marker(coords, {
                             icon: L.divIcon({
                                 className: 'seq',
-                                html: `<div style="background: #0f172a; color: #ffffff; border: 2.5px solid ${color}; border-radius: 50%; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 11px; box-shadow: 0 2px 6px rgba(0,0,0,0.65);">${sequenceCounter}</div>`,
+                                html: `<div style="background: #0f172a; color: #ffffff; border: 2.5px solid ${color}; border-radius: 50%; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 11px; box-shadow: 0 2px 6px rgba(0,0,0,0.65);">${stopNum}</div>`,
                                 iconSize: [24, 24],
                                 iconAnchor: [anchorX, anchorY],
                                 popupAnchor: [12 - anchorX, -anchorY]
                             }),
                             pane: 'poiPane'
-                        }).addTo(window.routeLayerGroup).bindPopup(popupHtml);
+                        }).addTo(window.routeLayerGroup)
+                          .bindTooltip(`${vId} • Stop #${stopNum}`, { direction: 'top', offset: [0, -10] })
+                          .bindPopup(popupHtml);
                     }
                     sequenceCounter++;
                 }
@@ -2470,6 +2560,7 @@ function bootCommandCenter() {
                 </div>`;
             }
         }
+        window.updateLegendActiveRoutes();
         window.updateBIMetrics(true);
     }
 
