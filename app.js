@@ -1651,11 +1651,14 @@ function bootCommandCenter() {
         });
     });
 
-    async function fetchSpatialLayer(endpoint, layerGroup, styleConfig, targetPane = 'overlayPane') {
+    async function fetchSpatialLayer(endpoint, layerGroup, styleConfig, targetPane = 'overlayPane', attempt = 1) {
+        if (layerGroup._loaded || layerGroup._loading) return;
+        layerGroup._loading = true;
         try {
             const currentKey = localStorage.getItem('uyo_license_key');
             const response = await fetch(`${window.API_BASE_URL}/api/layers${endpoint}`, {
                 method: 'GET',
+                cache: 'no-store',
                 headers: { 'Content-Type': 'application/json', 'x-license-key': currentKey }
             });
 
@@ -1675,6 +1678,7 @@ function bootCommandCenter() {
                 ? styleConfig.style
                 : (typeof styleConfig === 'function' ? styleConfig : undefined);
 
+            layerGroup.clearLayers();
             L.geoJSON(data, {
                 pane: targetPane,
                 interactive: isInteractive,
@@ -1693,17 +1697,24 @@ function bootCommandCenter() {
                     }
                 }
             }).addTo(layerGroup);
+            layerGroup._loaded = true;
         } catch (err) {
-            console.warn(`⚠️ Error loading ${endpoint}:`, err);
+            console.warn(`⚠️ Error loading ${endpoint} (attempt ${attempt}):`, err);
+            if (attempt < 2) {
+                layerGroup._loading = false;
+                setTimeout(() => fetchSpatialLayer(endpoint, layerGroup, styleConfig, targetPane, attempt + 1), 1500);
+                return;
+            }
+        } finally {
+            layerGroup._loading = false;
         }
     }
 
-    function loadAllDatabaseLayers() {
-        fetchSpatialLayer('/hotspots', hotspotLayer, { style: layerStyles.hotspots, interactive: false }, 'hotspotPane');
-        fetchSpatialLayer('/boundaries', boundaryLayer, { style: layerStyles.boundaries, interactive: false }, 'boundaryPane');
-        fetchSpatialLayer('/accessibility', accessibilityLayer, { style: layerStyles.accessibility, interactive: false }, 'accessibilityPane');
-
-        fetchSpatialLayer('/pois', poiLayer, {
+    const spatialLayerLoaders = {
+        "Demand Hotspots":    () => fetchSpatialLayer('/hotspots', hotspotLayer, { style: layerStyles.hotspots, interactive: false }, 'hotspotPane'),
+        "City Boundaries":    () => fetchSpatialLayer('/boundaries', boundaryLayer, { style: layerStyles.boundaries, interactive: false }, 'boundaryPane'),
+        "Accessibility":      () => fetchSpatialLayer('/accessibility', accessibilityLayer, { style: layerStyles.accessibility, interactive: false }, 'accessibilityPane'),
+        "Points of Interest": () => fetchSpatialLayer('/pois', poiLayer, {
             interactive: true,
             pointToLayer: (feature, latlng) => {
                 const category = String(feature.properties?.amenity || feature.properties?.cat_label || feature.properties?.type || '').toLowerCase();
@@ -1723,9 +1734,18 @@ function bootCommandCenter() {
                     pane: 'poiPane'
                 });
             }
-        }, 'poiPane');
+        }, 'poiPane')
+    };
+
+    function loadAllDatabaseLayers() {
+        Object.values(spatialLayerLoaders).forEach(fn => fn());
     }
     loadAllDatabaseLayers();
+
+    window.map.on('overlayadd', function(e) {
+        const loader = spatialLayerLoaders[e.name];
+        if (loader) loader();
+    });
 
     // ==========================================================================
     // --- TENANT DISPATCH HUB WORKFLOW (LOCKED BY DEFAULT + SEARCH + GPS) ---
