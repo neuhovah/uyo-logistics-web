@@ -76,7 +76,11 @@
             <h1 class="text-xl md:text-2xl font-bold text-blue-400 uppercase tracking-tighter">UYO LOGISTICS INTELLIGENCE</h1>
             <p class="text-xs md:text-sm text-gray-400 uppercase tracking-widest">Route Optimization &amp; Dispatch</p>
         </div>
-        <div class="flex flex-wrap justify-center lg:justify-end gap-2 w-full lg:w-auto">
+        <div class="flex flex-wrap justify-center lg:justify-end items-center gap-2 w-full lg:w-auto">
+            <button id="tenant-status-pill" type="button" onclick="window.initiateSubscriptionRenewal()" title="Click to renew or upgrade plan" class="hidden items-center gap-2 px-3 py-1.5 rounded-full text-[11px] font-bold border transition cursor-pointer mr-2">
+                <span id="tenant-status-dot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                <span id="tenant-status-text">Checking plan...</span>
+            </button>
             <button onclick="logout()" class="text-xs text-gray-400 hover:text-white mr-4 transition-colors uppercase font-bold tracking-widest">Logout</button>
             <select id="vehicle-select" aria-label="Vehicle type" class="flex-grow md:flex-none text-sm bg-gray-700 text-white px-3 py-2 rounded-lg border border-gray-600 outline-none focus:border-blue-500 transition cursor-pointer">
                 <option value="all">Mixed Fleet (Auto)</option>
@@ -183,6 +187,6 @@
     <script>
         window.ENV_GOOGLE_API_KEY = "AIzaSyCJu7GyqWpLzM1w4wiUDKH3z2-vQHqWymM"; // Public by design: keep it restricted in Google Cloud to https://uyologistics.com/* and the Places API only
     </script>
-    <script src="app.js?v=18"></script> 
+    <script src="app.js?v=19"></script> 
 </body>
 </html>

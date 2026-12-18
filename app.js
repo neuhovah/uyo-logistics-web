@@ -508,6 +508,69 @@ window.createLiveIcon = function(vId, isBike) {
     });
 };
 
+window.renderTenantStatusPill = function(statusData) {
+    const pill = document.getElementById('tenant-status-pill');
+    const dot = document.getElementById('tenant-status-dot');
+    const txt = document.getElementById('tenant-status-text');
+    if (!pill || !dot || !txt || !statusData) return;
+
+    const rem = Number(statusData.stops_remaining) || 0;
+    const limit = Number(statusData.stop_limit) || 0;
+    const days = Number(statusData.days_remaining) || 0;
+    const daysLabel = days >= 1 ? `${Math.ceil(days)}d left` : (days > 0 ? '<1d left' : 'Expired');
+
+    pill.classList.remove(
+        'hidden',
+        'bg-emerald-950/80', 'border-emerald-500/40', 'text-emerald-300', 'hover:bg-emerald-900/80',
+        'bg-amber-950/80', 'border-amber-500/50', 'text-amber-300', 'hover:bg-amber-900/80',
+        'bg-red-950/80', 'border-red-500/60', 'text-red-300', 'hover:bg-red-900/80'
+    );
+    dot.classList.remove('bg-emerald-400', 'bg-amber-400', 'bg-red-500');
+    pill.classList.add('inline-flex');
+
+    if (statusData.expired) {
+        pill.classList.add('bg-red-950/80', 'border-red-500/60', 'text-red-300', 'hover:bg-red-900/80');
+        dot.classList.add('bg-red-500');
+        txt.textContent = 'Plan Expired • Renew';
+        pill.title = 'Your subscription has expired. Click to renew now.';
+    } else if (statusData.exhausted) {
+        pill.classList.add('bg-red-950/80', 'border-red-500/60', 'text-red-300', 'hover:bg-red-900/80');
+        dot.classList.add('bg-red-500');
+        txt.textContent = `0/${limit} Stops • Renew`;
+        pill.title = 'Your stop quota is exhausted. Click to top up your plan.';
+    } else if (statusData.low_quota || statusData.expiring_soon) {
+        pill.classList.add('bg-amber-950/80', 'border-amber-500/50', 'text-amber-300', 'hover:bg-amber-900/80');
+        dot.classList.add('bg-amber-400');
+        txt.textContent = `${rem.toLocaleString()} Stops • ${daysLabel}`;
+        pill.title = `Low quota or expiring soon (${rem}/${limit} stops remaining). Click to renew early and carry over unused stops.`;
+    } else {
+        pill.classList.add('bg-emerald-950/80', 'border-emerald-500/40', 'text-emerald-300', 'hover:bg-emerald-900/80');
+        dot.classList.add('bg-emerald-400');
+        txt.textContent = `${rem.toLocaleString()} Stops • ${daysLabel}`;
+        pill.title = `${rem.toLocaleString()} of ${limit.toLocaleString()} stops remaining. Click to renew early.`;
+    }
+};
+
+window.fetchTenantStatus = async function() {
+    if (!localStorage.getItem('uyo_license_key')) return null;
+    try {
+        const res = await fetch(`${window.API_BASE_URL}/api/tenant/status?_t=${Date.now()}`, {
+            method: 'GET',
+            cache: 'no-store',
+            headers: window.authHeaders()
+        });
+        if (window.handleAuthFailure(res.status)) return null;
+        if (!res.ok) return null;
+        const data = await res.json();
+        window.tenantStatus = data;
+        window.renderTenantStatusPill(data);
+        return data;
+    } catch (err) {
+        console.warn("Could not fetch tenant quota status:", err);
+        return null;
+    }
+};
+
 window.fetchLifetimeMetrics = async function() {
     if (!localStorage.getItem('uyo_license_key')) return;
     try {
@@ -1406,7 +1469,7 @@ if (!activeLicenseKey) {
 // ==============================================================================
 function bootCommandCenter() {
 
-    console.log("🚀 Uyo Logistics Engine v2.8.0 LOADED - Live Traffic Rerouting, Synced Legend & Cloud Tenant Hub Active");
+    console.log("🚀 Uyo Logistics Engine v2.9.0 LOADED - Quota Pill, POI Resilience, Live Rerouting & Cloud Hub Active");
 
     // Restore this license's saved dispatch hub before initializing the map
     window.depotLocation = window.loadTenantDepot();
@@ -2643,6 +2706,7 @@ function bootCommandCenter() {
             }
 
             await renderRoutes(solvedRoutes, { depot: window.depotLocation, deliveries: window.dynamicDeliveries });
+            window.fetchTenantStatus();
 
         } catch (error) {
             if (error.name === 'AbortError') {
@@ -3005,5 +3069,6 @@ function bootCommandCenter() {
     };
 
     window.fetchLifetimeMetrics();
+    window.fetchTenantStatus();
     syncTenantDepotOnBoot();
 }
